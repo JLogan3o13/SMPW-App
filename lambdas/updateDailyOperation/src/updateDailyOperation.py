@@ -5,6 +5,24 @@ dynamodb = boto3.resource('dynamodb')
 table = dynamodb.Table('DailyOperations')
 lambda_client = boto3.client('lambda')
 
+# Passenger limit (ADMIN-009): same rule as Driver Tracking.
+PASSENGER_CAP = 15
+UNCAPPED_CAR = '99'   # test car: no limit
+
+
+def error_response(status_code, message):
+    """A refusal the page can show to the user (same CORS headers as a normal reply)."""
+    return {
+        'statusCode': status_code,
+        'headers': {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Content-Type',
+            'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS'
+        },
+        'body': json.dumps({'error': message})
+    }
+
 def lambda_handler(event, context):
     try:
         print(f"Received event: {json.dumps(event)}")
@@ -42,9 +60,39 @@ def lambda_handler(event, context):
             old_zone = current_item.get('zone')
             old_passengers = int(current_item.get('passengers', 0))
         except:
+            current_item = {}
             old_status = None
             old_zone = None
             old_passengers = 0
+
+        # ── Passenger checks (ADMIN-009, ADMIN-011) ──
+        if 'passengers' in body:
+            try:
+                requested = int(body['passengers'])
+            except (TypeError, ValueError):
+                return error_response(400, 'Passenger count must be a whole number.')
+            if requested < 0:
+                return error_response(400, 'Passenger count cannot be negative.')
+
+            car_number = str(body.get('carNumber', current_item.get('carNumber', '')) or '').strip()
+            if requested > PASSENGER_CAP and car_number != UNCAPPED_CAR:
+                return error_response(
+                    400,
+                    f"Passenger count can't be more than {PASSENGER_CAP}. Only test car {UNCAPPED_CAR} has no limit."
+                )
+
+            # A loaded car that is In Transit must not have its count wiped to 0 by itself.
+            # Changing the status (Dropped Off, Picked Up, Available...) still clears it as before,
+            # and empty cars In Transit (0 passengers) are not affected.
+            status_after = body.get('status', old_status)
+            if requested == 0 and old_status == 'In Transit' and status_after == 'In Transit' and old_passengers > 0:
+                print(f"Refused: passengers {old_passengers} -> 0 for driver {driver_id} while In Transit")
+                car_label = f"Car {car_number}" if car_number else 'This car'
+                return error_response(
+                    409,
+                    f"{car_label} is In Transit with {old_passengers} passengers, so the count can't be changed to 0. "
+                    f"If they've been dropped off, set the status to Dropped Off instead."
+                )
         
         # Build update expression dynamically based on provided fields
         update_parts = []

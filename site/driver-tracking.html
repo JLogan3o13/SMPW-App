@@ -788,9 +788,47 @@
             font-size: 12px;
             margin-top: 2px;
         }
+
+        /* ── Not-updating warning (ADMIN-010) ── */
+        .refresh-banner {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 2000;
+            padding: 10px 16px;
+            text-align: center;
+            font-size: 15px;
+            font-weight: 600;
+            color: white;
+            background: #dc3545;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+        }
+
+        .refresh-banner.show {
+            display: block;
+        }
+
+        .refresh-banner.paused {
+            background: #6c757d;
+        }
+
+        .refresh-banner button {
+            margin-left: 10px;
+            padding: 4px 14px;
+            border: 1px solid white;
+            border-radius: 6px;
+            background: rgba(255,255,255,0.2);
+            color: white;
+            font: inherit;
+            font-size: 13px;
+            cursor: pointer;
+        }
     </style>
 </head>
 <body>
+    <div class="refresh-banner" id="refresh-banner" role="status" aria-live="polite"></div>
     <div class="container">
         <div class="header">
             <h1>🚗 Transportation Hub - Driver Tracking</h1>
@@ -1021,6 +1059,17 @@
         let masterDriverMap = {}; // keyed by driverId, holds phoneNumber, firstName, lastName
         let editingCell = null;
         let pollingInterval = null;
+
+        // Passenger limit (ADMIN-009): same rule as the updateDailyOperation Lambda
+        const PASSENGER_CAP = 15;
+        const UNCAPPED_CAR = '99';   // test car: no limit
+        const isUncappedCar = carNumber => String(carNumber ?? '').trim() === UNCAPPED_CAR;
+
+        // Refresh health (ADMIN-007 / ADMIN-010)
+        const STALE_AFTER_MS = 10000;          // warn when the board hasn't updated for this long
+        const SELECT_EDIT_TIMEOUT_MS = 20000;  // an untouched dropdown closes itself after this long
+        let lastGoodRefresh = Date.now();
+        let fetchInFlight = false;
         let expandedCopilots = new Set(); // tracks which driverIds have copilot row open
         
         // Sorting state
@@ -1078,13 +1127,27 @@
         // Fetch data from API
         async function fetchData() {
             if (editingCell) {
-                console.log('Skipping refresh - user is editing');
-                return;
+                // A dropdown opened and left with no change used to pause updates for good (ADMIN-007).
+                if (editingCell.kind === 'select' && Date.now() - editingCell.startedAt > SELECT_EDIT_TIMEOUT_MS) {
+                    cancelEdit();
+                } else {
+                    console.log('Skipping refresh - user is editing');
+                    return;
+                }
             }
+            if (fetchInFlight) return;   // a slow request is still out; don't stack another on top
+            fetchInFlight = true;
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 8000);
             
             try {
-                const response = await fetch(`${API_BASE_URL}/operations?eventDate=${EVENT_DATE}`);
+                const response = await fetch(`${API_BASE_URL}/operations?eventDate=${EVENT_DATE}`, { signal: controller.signal });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
                 const data = await response.json();
+                // An edit started while this request was out: keep what the user is looking at
+                if (editingCell) return;
                 // Merge phone number and name fields from master driver map
                 drivers = data.map(d => ({
                     ...d,
@@ -1096,18 +1159,28 @@
                     copilotPhone: masterDriverMap[d.driverId]?.copilotPhone || ''
                 }));
                 renderTables();
+                lastGoodRefresh = Date.now();
+                updateRefreshBanner();
             } catch (error) {
                 console.error('Error fetching data:', error);
+            } finally {
+                clearTimeout(timeout);
+                fetchInFlight = false;
             }
         }
 
         // Update driver in database
         async function updateDriver(driverId, field, value) {
+            return updateDriverFields(driverId, { [field]: value });
+        }
+
+        // Sends one or more fields in a single request. Returns true if saved.
+        async function updateDriverFields(driverId, fields) {
             try {
                 const updateData = {
                     driverId: driverId,
                     eventDate: EVENT_DATE,
-                    [field]: value
+                    ...fields
                 };
 
                 const response = await fetch(`${API_BASE_URL}/operations`, {
@@ -1119,13 +1192,22 @@
                 });
 
                 if (!response.ok) {
-                    throw new Error('Failed to update driver');
+                    // Show the Lambda's reason when it gives one (for example the passenger checks)
+                    let message = 'Failed to update driver. Please try again.';
+                    try {
+                        const err = await response.json();
+                        if (err && err.error) message = err.error;
+                    } catch (e) { /* no readable reason */ }
+                    alert(message);
+                    return false;
                 }
 
-                console.log(`Updated driver ${driverId}, field ${field} to ${value}`);
+                console.log(`Updated driver ${driverId}:`, fields);
+                return true;
             } catch (error) {
                 console.error('Error updating driver:', error);
                 alert('Failed to update driver. Please try again.');
+                return false;
             }
         }
 
@@ -1508,16 +1590,24 @@
                 return;
             }
             
-            // If already editing a different cell, save it first
+            // If already editing a different cell, finish it first:
+            // a typed value is saved, an untouched dropdown just closes
             if (editingCell) {
-                saveCell();
+                finishEditing();
             }
 
-            editingCell = { cell, driverId, field, isActiveTable };
-            cell.classList.add('editing');
-
             const driver = drivers.find(d => d.driverId === driverId);
+            if (!driver) return;
             let currentValue = driver[field];
+            const kind = (field === 'driverType' || field === 'status' || field === 'zone') ? 'select' : 'input';
+
+            editingCell = {
+                cell, driverId, field, isActiveTable, kind,
+                original: currentValue,           // to tell "no change" from a real change
+                originalHTML: cell.innerHTML,     // to put the cell back exactly as it was
+                startedAt: Date.now()
+            };
+            cell.classList.add('editing');
 
             if (field === 'driverType') {
                 cell.innerHTML = `
@@ -1551,11 +1641,50 @@
             } else {
                 const inputType = (field === 'passengers' || field === 'carNumber') ? 'number' : 'text';
                 const minValue = (field === 'passengers' || field === 'carNumber') ? '0' : '';
-                const inputAttrs = (field === 'passengers' || field === 'carNumber') ? `type="${inputType}" min="${minValue}"` : `type="${inputType}"`;
-                cell.innerHTML = `<input ${inputAttrs} value="${currentValue}" onblur="saveCell()" onkeypress="handleKeyPress(event)">`;
+                let inputAttrs = (field === 'passengers' || field === 'carNumber') ? `type="${inputType}" min="${minValue}"` : `type="${inputType}"`;
+                if (field === 'passengers' && !isUncappedCar(driver.carNumber)) {
+                    inputAttrs += ` max="${PASSENGER_CAP}"`;
+                }
+                cell.innerHTML = `<input ${inputAttrs} value="${currentValue ?? ''}" onblur="saveCell()" onkeypress="handleKeyPress(event)">`;
                 cell.querySelector('input').focus();
             }
+
+            const select = cell.querySelector('select');
+            if (select) select.focus();
+            updateRefreshBanner();
         }
+
+        // Puts the cell back as it was, without saving anything
+        function cancelEdit() {
+            if (!editingCell) return;
+            const { cell, originalHTML } = editingCell;
+            editingCell = null;
+            cell.classList.remove('editing');
+            cell.innerHTML = originalHTML;
+            updateRefreshBanner();
+        }
+
+        // Typed values are saved; a dropdown that wasn't changed just closes
+        function finishEditing() {
+            if (!editingCell) return;
+            if (editingCell.kind === 'input') {
+                saveCell();
+            } else {
+                cancelEdit();
+            }
+        }
+
+        // Tapping anywhere else closes an open dropdown with no change (ADMIN-007)
+        document.addEventListener('pointerdown', (event) => {
+            if (!editingCell || editingCell.kind !== 'select') return;
+            if (editingCell.cell.contains(event.target)) return;
+            if (event.target.closest && event.target.closest('#refresh-banner')) return;
+            cancelEdit();
+        }, true);
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && editingCell) cancelEdit();
+        });
 
         function updateValue(select, driverId, field) {
             const driver = drivers.find(d => d.driverId === driverId);
@@ -1575,17 +1704,39 @@
         async function saveCell() {
             if (!editingCell) return;
 
-            const { cell, driverId, field } = editingCell;
+            // Take the edit and clear it right away, so a second trigger (blur + Enter)
+            // can't save twice and the board starts refreshing again
+            const edit = editingCell;
+            editingCell = null;
+            const { cell, driverId, field, original } = edit;
+            cell.classList.remove('editing');
             const input = cell.querySelector('input');
-            
+
             const driver = drivers.find(d => d.driverId === driverId);
+            if (!driver) {
+                renderAfterSave(cell, '');
+                return;
+            }
             let value = driver[field];
-            
+            const alsoSend = {};   // extra fields saved in the same request
+
             if (input) {
                 value = input.value.trim();
                 
+                // ── Passenger count: whole number, 0 to 15 (no limit for test car 99) (ADMIN-009) ──
                 if (field === 'passengers') {
-                    value = parseInt(value) || 0;
+                    const count = value === '' ? NaN : Number(value);
+                    if (!Number.isInteger(count) || count < 0) {
+                        alert('Passenger count must be a whole number, 0 or more.');
+                        renderAfterSave(cell, original);
+                        return;
+                    }
+                    if (count > PASSENGER_CAP && !isUncappedCar(driver.carNumber)) {
+                        alert(`Passenger count can't be more than ${PASSENGER_CAP}. Only test car ${UNCAPPED_CAR} has no limit.`);
+                        renderAfterSave(cell, original);
+                        return;
+                    }
+                    value = count;
                 }
 
                 // ── Duplicate car number check ──
@@ -1599,24 +1750,26 @@
                         const proceed = await showCarWarning(value, conflict);
                         if (!proceed) {
                             // Restore original value and cancel edit
-                            cell.classList.remove('editing');
-                            editingCell = null;
-                            renderTables();
+                            renderAfterSave(cell, original);
                             return;
                         }
                     }
                 }
 
-                driver[field] = value;
-
-                // Auto-update status ONLY when editing car number field
+                // ── Car number and status (ADMIN-008) ──
+                // Only check-in and check-out change the status. Changing the number on an
+                // active car leaves its status, zone and passengers alone.
                 if (field === 'carNumber') {
-                    if (value) {
-                        driver.status = 'Available';
-                        await updateDriver(driverId, 'status', 'Available');
-                    } else {
-                        driver.status = 'Checked Out';
-                        await updateDriver(driverId, 'status', 'Checked Out');
+                    const hadCar = String(original ?? '').trim() !== '';
+                    if (!value && hadCar) {
+                        const name = `${driver.firstName || ''} ${driver.lastName || ''}`.trim() || 'this driver';
+                        if (!confirm(`Clear car ${original} and check out ${name}?`)) {
+                            renderAfterSave(cell, original);
+                            return;
+                        }
+                        alsoSend.status = 'Checked Out';
+                    } else if (value && !hadCar && driver.status === 'Checked Out') {
+                        alsoSend.status = 'Available';   // check-in
                     }
                 }
             }
@@ -1630,13 +1783,36 @@
                 }
             }
 
-            // Update in database
-            await updateDriver(driverId, field, value);
+            // Nothing actually changed: close without saving (ADMIN-007)
+            if (String(value ?? '') === String(original ?? '') && Object.keys(alsoSend).length === 0) {
+                driver[field] = original;
+                renderAfterSave(cell, original);
+                return;
+            }
 
-            // Clear editing state and re-render
-            cell.classList.remove('editing');
-            editingCell = null;
-            renderTables();
+            // Show the change right away, then save it in one request
+            const before = { ...driver };
+            driver[field] = value;
+            Object.assign(driver, alsoSend);
+            const saved = await updateDriverFields(driverId, { [field]: value, ...alsoSend });
+            if (!saved) {
+                // Put back what the server still has; the next refresh confirms it
+                Object.assign(driver, before, { [field]: original });
+            }
+
+            renderAfterSave(cell, saved ? value : original);
+        }
+
+        // Redraw after a save, unless the user has already started editing another cell
+        // (redrawing then would wipe out that edit); in that case just show the value in place.
+        function renderAfterSave(cell, shownValue) {
+            if (!editingCell) {
+                renderTables();
+            } else if (cell) {
+                cell.classList.remove('editing');
+                cell.textContent = shownValue ?? '';
+            }
+            updateRefreshBanner();
         }
 
         function updateZoneCapacity() {
@@ -1812,6 +1988,29 @@
         function goToZoneSummary() {
             window.location.href = 'zone-summary.html';
         }
+
+        // ── Not-updating warning (ADMIN-010) ──
+        // Red when the board hasn't refreshed for 10+ seconds (weak signal, API problem).
+        // Gray, calmer message when updates are only paused because a cell is being edited.
+        function updateRefreshBanner() {
+            const banner = document.getElementById('refresh-banner');
+            if (!banner) return;
+            const age = Date.now() - lastGoodRefresh;
+            if (age < STALE_AFTER_MS) {
+                banner.className = 'refresh-banner';
+                banner.innerHTML = '';
+                return;
+            }
+            if (editingCell) {
+                banner.className = 'refresh-banner show paused';
+                banner.innerHTML = '⏸ Updates paused while you edit <button type="button" onclick="finishEditing()">Done</button>';
+            } else {
+                banner.className = 'refresh-banner show';
+                banner.innerHTML = `⚠️ Not updated for ${Math.round(age / 1000)} s – check signal or tap <button type="button" onclick="refreshData()">Refresh</button>`;
+            }
+        }
+
+        setInterval(updateRefreshBanner, 1000);
 
         // Poll for updates every 3 seconds
         pollingInterval = setInterval(() => {
