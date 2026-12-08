@@ -736,31 +736,6 @@
             window.location.href = 'driver-tracking.html';
         }
 
-        async function resetZoneTotals() {
-            if (!confirm('Are you sure you want to reset ALL zone totals for today? This cannot be undone.')) {
-                return;
-            }
-
-            try {
-                const response = await fetch(`${API_BASE_URL}/zone-totals?eventDate=${EVENT_DATE}`, {
-                    method: 'DELETE'
-                });
-
-                if (!response.ok) {
-                    throw new Error('Failed to reset zone totals');
-                }
-
-                const result = await response.json();
-                alert(result.message || 'Zone totals reset successfully!');
-                
-                // Refresh the page
-                await fetchData();
-            } catch (error) {
-                console.error('Error resetting zone totals:', error);
-                alert('Failed to reset zone totals. Please try again.');
-            }
-        }
-
         // Poll for updates every 3 seconds
         setInterval(() => {
             fetchData();

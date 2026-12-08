@@ -3,13 +3,16 @@ import boto3
 from boto3.dynamodb.conditions import Key, Attr
 from botocore.exceptions import ClientError
 
+VALID_ROUTES = ('Route1', 'Route2', 'Route3')
+
+
 def lambda_handler(event, context):
     dynamodb = boto3.resource('dynamodb')
     table = dynamodb.Table('Destinations')
     
     try:
         # Handle CORS preflight
-        if event['httpMethod'] == 'OPTIONS':
+        if event.get('httpMethod') == 'OPTIONS':
             return {
                 'statusCode': 200,
                 'headers': {
@@ -42,23 +45,40 @@ def lambda_handler(event, context):
         error_count = 0
         errors = []
         
+        if not isinstance(updates, list):
+            raise ValueError("updates must be a list")
+
         for update in updates:
             try:
-                zone = update['zone']
-                label = update['label']  
-                new_route = update['newRoute']
+                zone = update.get('zone') if isinstance(update, dict) else None
+                label = update.get('label') if isinstance(update, dict) else None
+                new_route = update.get('newRoute') if isinstance(update, dict) else None
+
+                if not zone or not label or not new_route:
+                    errors.append(f"Skipped an update with a missing zone, label or route: {update}")
+                    error_count += 1
+                    continue
+                if new_route not in VALID_ROUTES:
+                    errors.append(f"Skipped {label}: '{new_route}' is not one of {', '.join(VALID_ROUTES)}")
+                    error_count += 1
+                    continue
                 
                 print(f"DEBUG - Updating {label} to {new_route}")
                 
-                # Update using the new key structure: EventID + Label
+                # Update using the key structure: EventID + Label.
+                # Only update a location that exists in this event and zone (ADMIN-015):
+                # a wrong label used to create a new, empty location record instead of failing.
                 response = table.update_item(
                     Key={
                         'EventID': event_id,
                         'Label': label
                     },
                     UpdateExpression='SET ActiveRoute = :route',
+                    ConditionExpression='attribute_exists(EventID) AND #zone = :zone',
+                    ExpressionAttributeNames={'#zone': 'Zone'},
                     ExpressionAttributeValues={
-                        ':route': new_route
+                        ':route': new_route,
+                        ':zone': zone
                     },
                     ReturnValues='UPDATED_NEW'
                 )
@@ -67,6 +87,12 @@ def lambda_handler(event, context):
                 print(f"DEBUG - Successfully updated {label} to {new_route}")
                 
             except ClientError as e:
+                if e.response['Error']['Code'] == 'ConditionalCheckFailedException':
+                    error_msg = f"{label}: not found in {event_id} Zone {zone}. Nothing was changed."
+                    print(f"ERROR - {error_msg}")
+                    errors.append(error_msg)
+                    error_count += 1
+                    continue
                 error_msg = f"Failed to update {update.get('label', 'unknown')}: {str(e)}"
                 print(f"ERROR - {error_msg}")
                 errors.append(error_msg)
@@ -86,8 +112,9 @@ def lambda_handler(event, context):
                 'Content-Type': 'application/json'
             },
             'body': json.dumps({
-                'success': True,
+                'success': error_count == 0,
                 'message': f'Updated {success_count} routes successfully',
+                'error': '; '.join(errors) if errors else None,
                 'successCount': success_count,
                 'errorCount': error_count,
                 'errors': errors,

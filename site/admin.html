@@ -546,6 +546,10 @@
                     showMessage(`Successfully updated ${result.successCount} routes to ${newRoute}`, 'success');
                     // Reload locations to show updated status
                     await loadLocations();
+                } else if (result.successCount > 0) {
+                    // Some saved, some refused (for example a location that no longer exists)
+                    showMessage(`Updated ${result.successCount} of ${updates.length} to ${newRoute}. Not updated: ${result.error}`, 'error');
+                    await loadLocations();
                 } else {
                     showMessage(`Error: ${result.error}`, 'error');
                 }

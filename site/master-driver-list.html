@@ -635,6 +635,7 @@
             </div>
             <div class="modal-body">
                 <p>Are you sure you want to delete <strong id="delete-driver-name"></strong> from the master list?</p>
+                <p style="margin-top: 10px; color: #555;">Their daily records (car, zone and status on past event days) are removed too.</p>
                 <p style="margin-top: 10px; color: #721c24;">This action cannot be undone.</p>
                 <input type="hidden" id="delete-driver-id">
             </div>
@@ -929,7 +930,7 @@
                             ...copilotPayload
                         })
                     });
-                    if (!response.ok) throw new Error('Failed to update driver');
+                    if (!response.ok) throw new Error(await serverError(response, 'Failed to save driver. Please try again.'));
                     showAlert(`Driver "${displayName}" updated successfully`, 'success');
                 } else {
                     const response = await fetch(`${API_BASE_URL}/drivers`, {
@@ -942,7 +943,7 @@
                             ...copilotPayload
                         })
                     });
-                    if (!response.ok) throw new Error('Failed to add driver');
+                    if (!response.ok) throw new Error(await serverError(response, 'Failed to save driver. Please try again.'));
                     showAlert(`Driver "${displayName}" added successfully`, 'success');
                 }
 
@@ -950,7 +951,7 @@
                 await fetchDrivers();
             } catch (error) {
                 console.error('Error saving driver:', error);
-                showAlert('Failed to save driver. Please try again.', 'danger');
+                showAlert(error.message || 'Failed to save driver. Please try again.', 'danger');
             }
         }
 
@@ -961,6 +962,15 @@
             document.getElementById('delete-driver-id').value = driver.driverId;
             document.getElementById('delete-driver-name').textContent = `${driver.firstName || ''} ${driver.lastName || ''}`.trim();
             document.getElementById('delete-modal').classList.add('active');
+        }
+
+        // The Lambda's reason for refusing a request, when it gives one
+        async function serverError(response, fallback) {
+            try {
+                const data = await response.json();
+                if (data && data.error) return data.error;
+            } catch (e) { /* no readable reason */ }
+            return fallback;
         }
 
         function closeDeleteModal() {
@@ -976,10 +986,11 @@
                     const response = await fetch(`${API_BASE_URL}/drivers`, {
                         method: 'DELETE',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ driverId: driverId })
+                        // eventDate lets the Lambda refuse to delete a driver who is on today's board
+                        body: JSON.stringify({ driverId: driverId, eventDate: EVENT_DATE })
                     });
 
-                    if (!response.ok) throw new Error('Failed to delete driver');
+                    if (!response.ok) throw new Error(await serverError(response, 'Failed to delete driver. Please try again.'));
 
                     const displayName = `${driver.firstName || ''} ${driver.lastName || ''}`.trim();
                     showAlert(`Driver "${displayName}" deleted successfully`, 'success');
@@ -987,7 +998,8 @@
                     await fetchDrivers();
                 } catch (error) {
                     console.error('Error deleting driver:', error);
-                    showAlert('Failed to delete driver. Please try again.', 'danger');
+                    showAlert(error.message || 'Failed to delete driver. Please try again.', 'danger');
+                    closeDeleteModal();
                 }
             }
         }
