@@ -588,6 +588,25 @@
     // Only these statuses get changed. Anything else means Key Team set it; leave it alone.
     const HUB_RETURN_STATUSES = ['Dropped Off', 'Picked Up', 'In Transit'];
 
+    // ── Auto "Dropped Off" (outbound trips only, MAP-035) ──
+    // When a driver on the OUTBOUND map stops at the end of the route line
+    // (the drop-off point), the app changes their status on Driver Tracking
+    // from "In Transit" to "Dropped Off" by itself. Tapping Back to Form while
+    // at the drop-off point does the same thing right away.
+    const DROP_AUTO_ENABLED = true;   // master on/off switch
+    const DROP_AUTO_MOCK = false;     // true = only log the change to the console, never send it (for testing)
+    // Which event + zone drop-offs use it. Add a zone letter here to turn it on there.
+    const DROP_AUTO_ZONES = {
+      RaidersGames: ['E', 'F']
+    };
+    const DROP_RADIUS_M = 40;          // "at the drop-off" = within 40 m of the end of the route line
+    const DROP_DWELL_MS = 15000;       // must stay put there this long (15 s)
+    const DROP_STAY_RADIUS_M = 25;     // "staying put" = all readings within 25 m of where the timer started
+    const DROP_MAX_ACCURACY_M = 50;    // ignore GPS readings less accurate than this
+    const DROP_TAP_WAIT_MS = 6000;     // Back to Form at the drop-off waits at most this long for the update
+    // Only this status gets changed. Anything else means Key Team set it; leave it alone.
+    const DROP_FROM_STATUS = 'In Transit';
+
     // Off-route tuning
     const OFF_ROUTE_THRESHOLD_M = 75;
     const OFF_ROUTE_HYSTERESIS_M = 20;
@@ -1750,6 +1769,8 @@
       // Auto "back at Hub" check (return trips only). Wrapped so a problem
       // here can never interrupt navigation.
       try { checkHubArrival(pos); } catch (e) { console.warn('Hub arrival check failed', e); }
+      // Auto "Dropped Off" check (outbound trips only, MAP-035)
+      try { checkDropArrival(pos); } catch (e) { console.warn('Drop-off check failed', e); }
 
       if(followMode){
         map.easeTo({
@@ -2119,7 +2140,7 @@
         `layout: ${LANDSCAPE_QUERY.matches ? (LANDSCAPE_TABLET_QUERY.matches ? 'landscape tablet' : 'landscape phone') : 'normal'}`;
 
       if(!HUB_AUTO_ARRIVAL_ENABLED){ hubDebugEl.textContent = screenLine + '\nHub check: OFF (switch)'; return; }
-      if(currentDir !== 'return'){ hubDebugEl.textContent = screenLine + '\nHub check: off (outbound trip)'; return; }
+      if(currentDir !== 'return'){ hubDebugEl.textContent = [screenLine, 'Hub check: off (outbound trip)', ...dropDebugLines()].join('\n'); return; }
 
       const lines = [screenLine, 'Hub check' + (HUB_AUTO_ARRIVAL_MOCK ? ' (MOCK)' : '')];
       const fix = hubLastFix;
@@ -2152,6 +2173,252 @@
 
       lines.push(`State: ${hubStateText}`);
       hubDebugEl.textContent = lines.join('\n');
+    }
+
+    /***************
+     * AUTO "DROPPED OFF"  (outbound trips only, MAP-035)
+     *
+     * Sets the driver's status to "Dropped Off" on Driver Tracking when ALL of
+     * these are true:
+     *   1. This is the OUTBOUND map, for an event + zone listed in DROP_AUTO_ZONES.
+     *   2. The car is within 40 m of the end of the route line (the drop-off point).
+     *   3. The car has stayed within 25 m of one spot for 15 seconds,
+     *      OR the driver taps Back to Form while within those 40 m.
+     * GPS readings worse than 50 m accuracy are ignored.
+     * Before changing anything it re-reads the board and only changes a car
+     * that is "In Transit". The Lambda then adds the car's passengers to the
+     * zone's totals, exactly as when Key Team sets Dropped Off by hand.
+     * It fires once per trip; if the update fails (weak signal) it keeps
+     * retrying quietly while the map is open.
+     * The debug readout (5 taps on the title) shows each check.
+     ***************/
+    const DROP_TRIP_STORAGE_KEY = 'lvt_dropTrip';
+
+    let dropTriggered = false;   // update is being sent (or retried)
+    let dropDone = false;        // finished for this trip
+    let dropAnchor = null;       // { lng, lat, t } where the 15 s timer started
+    let dropLastFix = null;      // last GPS reading seen
+    let dropLastDistM = null;    // distance of last good reading from the drop-off point
+    let dropLastMovedM = 0;
+    let dropRetryDelayMs = 5000;
+    let dropRetryCount = 0;
+    let dropStateText = 'watching';
+    let dropInFlight = null;     // the update currently being sent, if any
+
+    function isDropAutoTrip(){
+      if(!DROP_AUTO_ENABLED || currentDir !== 'outbound') return false;
+      const { event, zone } = getParams();
+      const zones = DROP_AUTO_ZONES[event] || [];
+      return zones.includes(String(zone || '').trim().toUpperCase());
+    }
+
+    // The drop-off point = the last point of the outbound route line
+    function dropPoint(){
+      if(!lastRouteCoords || lastRouteCoords.length < 2) return null;
+      const end = lastRouteCoords[lastRouteCoords.length - 1];
+      return { lng: end[0], lat: end[1] };
+    }
+
+    // A reload after the update keeps it from being sent twice for the same trip
+    (function loadDropTripState(){
+      try{
+        const s = JSON.parse(sessionStorage.getItem(DROP_TRIP_STORAGE_KEY) || 'null');
+        if(s && s.search === window.location.search && Date.now() - (s.ts || 0) < 3 * 60 * 60 * 1000 && s.done){
+          dropDone = true;
+          dropStateText = 'done earlier this trip';
+        }
+      }catch(e){ /* storage unavailable: start fresh */ }
+    })();
+
+    function saveDropDone(){
+      try{
+        sessionStorage.setItem(DROP_TRIP_STORAGE_KEY, JSON.stringify({ search: window.location.search, done: true, ts: Date.now() }));
+      }catch(e){ /* not critical */ }
+    }
+
+    // Called on every GPS reading
+    function checkDropArrival(pos){
+      if(!isDropAutoTrip()) return;
+      const { latitude, longitude, accuracy } = pos.coords;
+      const now = Date.now();
+      dropLastFix = { lng: longitude, lat: latitude, acc: accuracy, t: now };
+      if(dropDone || dropTriggered) return;
+
+      if(typeof accuracy === 'number' && accuracy > DROP_MAX_ACCURACY_M) return;
+
+      const pt = dropPoint();
+      if(!pt){ dropStateText = 'no route line: check off'; return; }
+      dropLastDistM = haversineMeters(longitude, latitude, pt.lng, pt.lat);
+
+      if(dropLastDistM > DROP_RADIUS_M){
+        if(dropAnchor) console.log('[Drop] Left the drop-off point: timer reset');
+        dropAnchor = null;
+        dropLastMovedM = 0;
+      } else if(!dropAnchor){
+        dropAnchor = { lng: longitude, lat: latitude, t: now };
+        dropLastMovedM = 0;
+        console.log('[Drop] At the drop-off point: starting 15 s timer');
+      } else {
+        dropLastMovedM = haversineMeters(dropAnchor.lng, dropAnchor.lat, longitude, latitude);
+        if(dropLastMovedM > DROP_STAY_RADIUS_M){
+          dropAnchor = { lng: longitude, lat: latitude, t: now };
+          dropLastMovedM = 0;
+        }
+      }
+      evaluateDropTimer();
+    }
+
+    // Runs on every GPS reading AND every 2 s, so the timer finishes even if
+    // a stopped phone sends no new readings.
+    function evaluateDropTimer(){
+      if(!isDropAutoTrip() || dropDone || dropTriggered || !dropAnchor) return;
+      if(Date.now() - dropAnchor.t >= DROP_DWELL_MS){
+        console.log('[Drop] Stopped at the drop-off: updating status');
+        markDroppedOff();
+      }
+    }
+
+    setInterval(() => {
+      try { evaluateDropTimer(); } catch (e) { console.warn('Drop-off timer check failed', e); }
+    }, HUB_TICK_MS);
+
+    // True when the last good GPS reading is at the drop-off point (for Back to Form)
+    function isAtDropPoint(){
+      if(!isDropAutoTrip() || !dropLastFix) return false;
+      if(typeof dropLastFix.acc === 'number' && dropLastFix.acc > DROP_MAX_ACCURACY_M) return false;
+      if(Date.now() - dropLastFix.t > 30000) return false;   // stale reading
+      const pt = dropPoint();
+      return !!pt && haversineMeters(dropLastFix.lng, dropLastFix.lat, pt.lng, pt.lat) <= DROP_RADIUS_M;
+    }
+
+    // One attempt: read the board, then (if In Transit) set Dropped Off.
+    // Returns { kind: 'dropped' | 'problem' | 'skip' }, or throws so the caller retries.
+    async function attemptDropStatusUpdate(){
+      const carNumber = (localStorage.getItem(CAR_NUMBER_STORAGE_KEY) || '').trim();
+      if(!carNumber){
+        return { kind: 'problem', message: 'This phone has no car number saved, so the drop-off wasn’t recorded. Let the Key Driver know.' };
+      }
+
+      const eventDate = hubLocalDate();
+      const resp = await hubFetch(`${OPERATIONS_API_URL}/operations?eventDate=${eventDate}`);
+      if(!resp.ok) throw new Error(`Board read failed: ${resp.status}`);
+      const rows = await resp.json();
+
+      const matches = (Array.isArray(rows) ? rows : []).filter(r =>
+        r.carNumber &&
+        String(r.carNumber).trim() === carNumber &&
+        r.status !== 'Checked Out'
+      );
+      if(matches.length === 0){
+        return { kind: 'problem', message: `Car ${carNumber} isn’t on today’s board, so the drop-off wasn’t recorded. Let the Key Driver know.` };
+      }
+      if(matches.length > 1){
+        return { kind: 'problem', message: `Car ${carNumber} is listed more than once on today’s board, so the drop-off wasn’t recorded. Let the Key Driver know.` };
+      }
+
+      const row = matches[0];
+      if(row.status === 'Dropped Off'){
+        return { kind: 'dropped', carNumber, already: true };   // Key Team already did it
+      }
+      if(row.status !== DROP_FROM_STATUS){
+        console.log(`[Drop] Status is "${row.status}"; not In Transit, leaving it alone`);
+        return { kind: 'skip', status: row.status };
+      }
+
+      const payload = { driverId: row.driverId, eventDate, status: 'Dropped Off' };
+      if(DROP_AUTO_MOCK){
+        console.log('[Drop][MOCK] Would PUT to /operations:', payload);
+        return { kind: 'dropped', carNumber, mock: true };
+      }
+
+      const put = await hubFetch(`${OPERATIONS_API_URL}/operations`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if(!put.ok) throw new Error(`Status update failed: ${put.status}`);
+
+      console.log(`[Drop] Car ${carNumber} (driver ${row.driverId}) set to Dropped Off`);
+      return { kind: 'dropped', carNumber };
+    }
+
+    // Sends the update once per trip. Returns a promise that settles when the
+    // first attempt finishes (retries continue in the background).
+    function markDroppedOff(){
+      if(dropDone) return Promise.resolve();
+      if(dropInFlight) return dropInFlight;
+      dropTriggered = true;
+      dropStateText = 'sending…';
+      dropInFlight = (async () => {
+        let outcome;
+        try{
+          outcome = await attemptDropStatusUpdate();
+        }catch(err){
+          dropRetryCount++;
+          dropStateText = `retry #${dropRetryCount} in ${dropRetryDelayMs / 1000} s (${err.message})`;
+          console.warn(`[Drop] Update didn’t go through, retrying in ${dropRetryDelayMs / 1000} s`, err);
+          const wait = dropRetryDelayMs;
+          dropRetryDelayMs = Math.min(dropRetryDelayMs * 2, 30000);
+          setTimeout(() => { dropInFlight = null; markDroppedOff(); }, wait);
+          return;
+        }
+
+        dropDone = true;
+        dropInFlight = null;
+        saveDropDone();
+        if(outcome.kind === 'dropped'){
+          dropStateText = outcome.mock ? 'done (MOCK: nothing sent)' : (outcome.already ? 'done: Key Team already set Dropped Off' : 'done: set to Dropped Off');
+          if(!outcome.already) showHubToast(`Car ${outcome.carNumber} marked Dropped Off ✓`, 'ok', 6000);
+        } else if(outcome.kind === 'problem'){
+          dropStateText = 'stopped: ' + outcome.message;
+          showHubToast(outcome.message, 'warn', 10000);
+        } else {
+          dropStateText = `skipped: status was "${outcome.status}"`;
+        }
+      })();
+      return dropInFlight;
+    }
+
+    // Back to Form at the drop-off point: record the drop-off first
+    // (waiting at most a few seconds), then go to the form.
+    async function dropOffBeforeLeaving(){
+      if(dropDone || !isAtDropPoint()) return;
+      showHubToast('Recording drop-off…', 'ok', 0);
+      await Promise.race([
+        markDroppedOff(),
+        new Promise(resolve => setTimeout(resolve, DROP_TAP_WAIT_MS))
+      ]);
+      if(!dropDone){
+        // Still not saved (weak signal): tell the driver, then go on anyway
+        showHubToast('Drop-off couldn’t be recorded (weak signal). Let the Key Driver know.', 'warn', 0);
+        await new Promise(resolve => setTimeout(resolve, 2500));
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 1200));   // let them see the ✓
+      }
+    }
+
+    function dropDebugLines(){
+      if(!DROP_AUTO_ENABLED) return ['Drop-off check: OFF (switch)'];
+      if(currentDir !== 'outbound') return ['Drop-off check: off (return trip)'];
+      if(!isDropAutoTrip()) return ['Drop-off check: off for this zone'];
+      const lines = ['Drop-off check' + (DROP_AUTO_MOCK ? ' (MOCK)' : '')];
+      const fix = dropLastFix;
+      if(!fix){
+        lines.push('GPS: no reading yet');
+      } else {
+        const acc = (typeof fix.acc === 'number') ? Math.round(fix.acc) : '?';
+        const accOk = (typeof fix.acc !== 'number' || fix.acc <= DROP_MAX_ACCURACY_M);
+        lines.push(`GPS accuracy: ${acc} m ${accOk ? '✓' : '✗ (over ' + DROP_MAX_ACCURACY_M + ', ignored)'}`);
+      }
+      if(dropLastDistM !== null){
+        lines.push(`From drop-off point: ${Math.round(dropLastDistM)} m ${dropLastDistM <= DROP_RADIUS_M ? '✓' : '(needs ' + DROP_RADIUS_M + ')'}`);
+      }
+      if(dropAnchor && !dropTriggered && !dropDone){
+        const secs = Math.min(DROP_DWELL_MS, Date.now() - dropAnchor.t) / 1000;
+        lines.push(`Staying put: ${Math.floor(secs)} / ${DROP_DWELL_MS / 1000} s (moved ${Math.round(dropLastMovedM)} of ${DROP_STAY_RADIUS_M} m)`);
+      }
+      lines.push(`State: ${dropStateText}`);
+      return lines;
     }
 
     // Same destination as the Back to Form button
@@ -2227,8 +2494,12 @@
 
     // Back to Form: stop GPS and return the driver to the main form
     // (index.html) for the same event, so they re-enter passenger count.
-    btnToggleDir.addEventListener('click', () => {
+    btnToggleDir.addEventListener('click', async () => {
       const { event } = getParams();
+      // At the drop-off point (MAP-035): record Dropped Off before leaving the map
+      if (btnToggleDir.disabled) return;
+      btnToggleDir.disabled = true;
+      try { await dropOffBeforeLeaving(); } catch (e) { console.warn('Drop-off on Back to Form failed', e); }
       if (watchId !== null) {
         navigator.geolocation.clearWatch(watchId);
         watchId = null;
