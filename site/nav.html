@@ -1445,52 +1445,58 @@
     /***************
      * ROUTE ARROWS (single-add + visibility toggle)
      ***************/
-    const ROUTE_ARROW_IMAGE_ID = 'lv-route-arrow-v3';
+    // Two arrow images (green = on route, red = off route), drawn in code when
+    // the map loads (MAP-025). The old embedded PNG was cut off partway, so
+    // Mapbox couldn't decode it and the arrows never showed.
+    const ROUTE_ARROW_IMAGE_ON_ID  = 'lv-route-arrow-on-v4';
+    const ROUTE_ARROW_IMAGE_OFF_ID = 'lv-route-arrow-off-v4';
+    const ROUTE_ARROW_PX = 48;         // drawn size in pixels
+    const ROUTE_ARROW_PIXEL_RATIO = 2; // shown at 24 px (sharp on phone screens)
     const ROUTE_ARROWS_ON_ID   = 'routeArrowsLayerOn';
     const ROUTE_ARROWS_OFF_ID  = 'routeArrowsLayerOff';
 
     let routeArrowImageAdded = false;
-    let routeArrowImagePromise = null;
+    let routeArrowImagePromise = null;   // kept for the style.load handler; images are added synchronously
+
+    // A chevron pointing right (Mapbox turns it to follow the line's direction),
+    // filled with the given color and outlined in dark gray so it stands out on the route line.
+    function drawRouteArrow(fill){
+      const size = ROUTE_ARROW_PX;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, size, size);
+      ctx.beginPath();
+      ctx.moveTo(size * 0.22, size * 0.18);
+      ctx.lineTo(size * 0.80, size * 0.50);
+      ctx.lineTo(size * 0.22, size * 0.82);
+      ctx.lineTo(size * 0.36, size * 0.50);
+      ctx.closePath();
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = size * 0.09;
+      ctx.strokeStyle = 'rgba(17,24,39,0.85)';
+      ctx.stroke();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      return ctx.getImageData(0, 0, size, size);
+    }
 
     async function ensureRouteArrowImage(){
       if(!map) return;
-
-      // If already present in current style, mark and return
-      if(map.hasImage(ROUTE_ARROW_IMAGE_ID)){
+      try{
+        if(!map.hasImage(ROUTE_ARROW_IMAGE_ON_ID)){
+          map.addImage(ROUTE_ARROW_IMAGE_ON_ID, drawRouteArrow('#ffffff'), { pixelRatio: ROUTE_ARROW_PIXEL_RATIO });
+        }
+        if(!map.hasImage(ROUTE_ARROW_IMAGE_OFF_ID)){
+          map.addImage(ROUTE_ARROW_IMAGE_OFF_ID, drawRouteArrow('#fde68a'), { pixelRatio: ROUTE_ARROW_PIXEL_RATIO });
+        }
         routeArrowImageAdded = true;
-        return;
+      } catch(e){
+        // Never let the arrows interrupt navigation
+        console.warn('Arrow image add skipped:', e);
+        routeArrowImageAdded = map.hasImage(ROUTE_ARROW_IMAGE_ON_ID);
       }
-      // If we've already attempted during this style lifecycle, reuse the promise
-      if(routeArrowImagePromise) return routeArrowImagePromise;
-
-      // Embedded 48x48 PNG (simple arrow). No S3 upload needed.
-      const ARROW_DATA_URI =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAABIklEQVR4nO2ZUQ7CMAxDW8Q92dHMScvP0dH0JHqgqgSVk6lA4y2J0lR7g0a9xH6g0tq6f3cEoKJp8wqgqkq5f+gE1l3y0gqgGk1i7k5z0cZtZlW1n8m7k3f8m3bYj2d2oO3m0Xk8m4m0w2oQxE0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXwGmY0m2oQzI0m9mQyXw==';
-
-      routeArrowImagePromise = new Promise((resolve) => {
-        map.loadImage(ARROW_DATA_URI, (err, img) => {
-          if(err || !img){
-            console.warn('Arrow image failed to load:', err);
-            routeArrowImageAdded = false;
-            routeArrowImagePromise = null;
-            resolve();
-            return;
-          }
-          try{
-            if(!map.hasImage(ROUTE_ARROW_IMAGE_ID)){
-              map.addImage(ROUTE_ARROW_IMAGE_ID, img, { sdf: true });
-            }
-            routeArrowImageAdded = true;
-          } catch(e){
-            // If Mapbox throws because it already exists, just mark as added
-            console.warn('Arrow image add skipped:', e);
-            routeArrowImageAdded = map.hasImage(ROUTE_ARROW_IMAGE_ID);
-          }
-          resolve();
-        });
-      });
-
-      return routeArrowImagePromise;
     }
 
     function ensureArrowLayersExist(){
@@ -1507,8 +1513,8 @@
           layout: {
             'symbol-placement': 'line',
             'symbol-spacing': 120,
-            'icon-image': ROUTE_ARROW_IMAGE_ID,
-            'icon-size': 1.05,
+            'icon-image': ROUTE_ARROW_IMAGE_ON_ID,
+            'icon-size': 1,
             'icon-allow-overlap': true,
             'icon-ignore-placement': true,
             'icon-keep-upright': false,
@@ -1517,10 +1523,7 @@
             'visibility': 'visible'
           },
           paint: {
-            'icon-color': '#22c55e',
-            'icon-opacity': 0.98,
-            'icon-halo-color': 'rgba(0,0,0,0.55)',
-            'icon-halo-width': 2
+            'icon-opacity': 0.98
           }
         });
       }
@@ -1533,8 +1536,8 @@
           layout: {
             'symbol-placement': 'line',
             'symbol-spacing': 120,
-            'icon-image': ROUTE_ARROW_IMAGE_ID,
-            'icon-size': 1.05,
+            'icon-image': ROUTE_ARROW_IMAGE_OFF_ID,
+            'icon-size': 1,
             'icon-allow-overlap': true,
             'icon-ignore-placement': true,
             'icon-keep-upright': false,
@@ -1543,10 +1546,7 @@
             'visibility': 'none'
           },
           paint: {
-            'icon-color': '#ef4444',
-            'icon-opacity': 0.98,
-            'icon-halo-color': 'rgba(0,0,0,0.55)',
-            'icon-halo-width': 2
+            'icon-opacity': 0.98
           }
         });
       }
