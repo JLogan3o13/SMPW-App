@@ -1,10 +1,19 @@
-/* service-worker.js  (v3)
+/* service-worker.js  (v4)
  *
- * Pages, scripts and data are fetched NETWORK-FIRST so volunteers always get the
- * newest nav.html / form page. The saved copy is only a fallback for bad signal or
- * offline. Only the icons are cache-first.
+ * Pages, scripts and route data are fetched NETWORK-FIRST so volunteers always get
+ * the newest nav.html / form page. The saved copy is only a fallback for bad signal
+ * or offline. Only the icons are cache-first.
+ *
+ * v4 (MAP-023):
+ *  - Mapbox (map tiles, styles, fonts, the map library) is no longer touched at all.
+ *    v3 saved every map tile on the phone, which filled phone storage. The browser
+ *    and Mapbox handle their own caching.
+ *  - Driver Tracking board reads (Operations API) are no longer saved either, so the
+ *    car list and the Hub / drop-off checks never get an old copy of the board.
+ *  - Bumping the cache name deletes the v3 cache (and the saved tiles) on activate.
  */
-const CACHE_NAME = 'lv-nav-pwa-v3';          // bumped: deletes the old v2 cache on activate
+const CACHE_NAME = 'lv-nav-pwa-v4';          // bumped: deletes the old v3 cache (and its map tiles) on activate
+const ROUTE_API_HOST = '630rul04gh.execute-api.us-west-1.amazonaws.com';   // Destinations API (routes, photos)
 const NETWORK_TIMEOUT_MS = 6000;             // after this, fall back to the saved copy
 
 // Saved on install so the app can still open with no signal.
@@ -88,12 +97,15 @@ self.addEventListener('fetch', event => {
 
   const url = new URL(request.url);
 
-  // Route API + Mapbox: network-first, last good response as fallback (same as before)
-  const isApi = url.hostname.includes('execute-api') || url.hostname.includes('mapbox.com');
-  if (isApi) {
+  // Route data (Destinations API): network-first, last good response as fallback,
+  // so a driver can still open a route with a weak signal.
+  if (url.hostname === ROUTE_API_HOST) {
     event.respondWith(networkFirst(request, request, undefined));
     return;
   }
+
+  // Everything else on another site is left to the browser: Mapbox (tiles, styles,
+  // fonts, map library), the Operations API (live board), the sunset API, etc.
 
   if (url.origin !== self.location.origin) return;   // ignore any other site
 
