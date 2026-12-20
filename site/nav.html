@@ -1464,6 +1464,9 @@
     // Two arrow images (green = on route, red = off route), drawn in code when
     // the map loads (MAP-025). The old embedded PNG was cut off partway, so
     // Mapbox couldn't decode it and the arrows never showed.
+    // Dec 20, 2026: arrows turned OFF. Some drivers mistook them for their own car.
+    // Set to true to bring them back (the drawing code below is kept).
+    const SHOW_ROUTE_ARROWS = false;
     const ROUTE_ARROW_IMAGE_ON_ID  = 'lv-route-arrow-on-v4';
     const ROUTE_ARROW_IMAGE_OFF_ID = 'lv-route-arrow-off-v4';
     const ROUTE_ARROW_PX = 48;         // drawn size in pixels
@@ -1499,7 +1502,7 @@
     }
 
     async function ensureRouteArrowImage(){
-      if(!map) return;
+      if(!map || !SHOW_ROUTE_ARROWS) return;
       try{
         if(!map.hasImage(ROUTE_ARROW_IMAGE_ON_ID)){
           map.addImage(ROUTE_ARROW_IMAGE_ON_ID, drawRouteArrow('#ffffff'), { pixelRatio: ROUTE_ARROW_PIXEL_RATIO });
@@ -1516,7 +1519,7 @@
     }
 
     function ensureArrowLayersExist(){
-      if(!map) return;
+      if(!map || !SHOW_ROUTE_ARROWS) return;
       if(!map.getSource(ROUTE_SOURCE_ID)) return;
 
       ensureRouteArrowImage();
