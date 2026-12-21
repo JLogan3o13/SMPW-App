@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Map car icon for nav.html (MAP-036). Seen from above, FRONT POINTING UP.
+       To use a different vehicle (e.g. a cart), replace this file with any
+       square image of the same name: seen from above, front pointing up,
+       transparent background. nav.html turns it to match the direction of travel. -->
+  <defs>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3.5" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <!-- body -->
+    <rect x="38" y="14" width="52" height="100" rx="18" fill="#ffffff" stroke="#1f2937" stroke-width="3"/>
+    <!-- side mirrors -->
+    <rect x="30" y="44" width="10" height="7" rx="3" fill="#ffffff" stroke="#1f2937" stroke-width="2.5"/>
+    <rect x="88" y="44" width="10" height="7" rx="3" fill="#ffffff" stroke="#1f2937" stroke-width="2.5"/>
+    <!-- windshield -->
+    <path d="M45 46 Q64 36 83 46 L79 60 Q64 55 49 60 Z" fill="#2563eb"/>
+    <!-- roof -->
+    <rect x="48" y="62" width="32" height="28" rx="6" fill="#e5e7eb"/>
+    <!-- rear window -->
+    <path d="M49 92 Q64 96 79 92 L82 101 Q64 106 46 101 Z" fill="#1e40af"/>
+    <!-- headlights -->
+    <rect x="44" y="18" width="11" height="5" rx="2.5" fill="#fde68a"/>
+    <rect x="73" y="18" width="11" height="5" rx="2.5" fill="#fde68a"/>
+    <!-- tail lights -->
+    <rect x="43" y="106" width="12" height="5" rx="2.5" fill="#dc2626"/>
+    <rect x="73" y="106" width="12" height="5" rx="2.5" fill="#dc2626"/>
+  </g>
+</svg>
