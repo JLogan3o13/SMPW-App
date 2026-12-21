@@ -1760,8 +1760,23 @@
       }
     }
 
-    const kalmanLat = new OneDimKalman({ q: 0.00001, r: 0.0005, p: 1, x: HUB_ORIGIN.lat });
-    const kalmanLng = new OneDimKalman({ q: 0.00001, r: 0.0005, p: 1, x: HUB_ORIGIN.lng });
+    // Dec 21, 2026: the car icon lagged 100-200 yards behind the real position.
+    // The old filter (OneDimKalman above, no longer used for the icon) moved only
+    // about 14% of the way toward each new GPS reading, so at speed the icon ran
+    // several seconds behind, and when stopped it crept up slowly (phones send few
+    // readings while parked). Now: follow good readings closely, smooth only poor ones.
+    let smoothedLngLat = null;
+    function smoothPosition(lng, lat, accuracy){
+      if (!smoothedLngLat) { smoothedLngLat = [lng, lat]; return smoothedLngLat; }
+      const acc = (typeof accuracy === 'number') ? accuracy : 30;
+      // How far to move toward the new reading (1 = jump straight to it)
+      const k = acc <= 20 ? 0.85 : acc <= 40 ? 0.6 : 0.35;
+      smoothedLngLat = [
+        smoothedLngLat[0] + k * (lng - smoothedLngLat[0]),
+        smoothedLngLat[1] + k * (lat - smoothedLngLat[1])
+      ];
+      return smoothedLngLat;
+    }
 
     function setGPSStatus(ok, message){
       setDot(gpsDotEl, ok);
@@ -1867,8 +1882,7 @@
 
       lastRawUserLngLat = [longitude, latitude];
 
-      const smoothLat = kalmanLat.filter(latitude);
-      const smoothLng = kalmanLng.filter(longitude);
+      const [smoothLng, smoothLat] = smoothPosition(longitude, latitude, pos.coords.accuracy);
       lastUserLngLat = [smoothLng, smoothLat];
 
       lastSpeedMps = (typeof speed === 'number') ? speed : null;
