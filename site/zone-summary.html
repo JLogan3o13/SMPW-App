@@ -564,12 +564,13 @@
         // Zone structure — single source of truth for this page
         const ZONE_GROUPS = [
             // Overflow zones (<Zone><Sub-zone>Z, e.g. B1Z) are listed at the end of their parent zone
-            { letter: 'A', subzones: ['A1', 'A2', 'A3'] },
-            { letter: 'B', subzones: ['B1', 'B2', 'B3', 'B4', 'B5', 'B1Z'] },
-            { letter: 'C', subzones: ['C1', 'C2', 'C3', 'C4', 'C2Z', 'C4Z'] },
-            { letter: 'D', subzones: ['D1', 'D2', 'D3', 'D4', 'D5', 'D3Z'] },
-            { letter: 'E', subzones: ['E1', 'E2', 'E3', 'E4', 'E5Z', 'E6Z', 'E7Z'] },
-            { letter: 'F', subzones: ['F1', 'F2', 'F3', 'F4', 'F5Z'] },
+            // Dec 26, 2026 (BOTH-003): back to single-letter zones A–F; overflow zones stay as they are.
+            { letter: 'A', subzones: ['A'] },
+            { letter: 'B', subzones: ['B', 'B1Z'] },
+            { letter: 'C', subzones: ['C', 'C2Z', 'C4Z'] },
+            { letter: 'D', subzones: ['D', 'D3Z'] },
+            { letter: 'E', subzones: ['E', 'E5Z', 'E6Z', 'E7Z'] },
+            { letter: 'F', subzones: ['F', 'F5Z'] },
         ];
         const ALL_SUBZONES = ZONE_GROUPS.flatMap(g => g.subzones);
         const ALL_ZONES = ALL_SUBZONES;

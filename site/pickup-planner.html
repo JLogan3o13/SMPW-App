@@ -562,18 +562,19 @@
 
         // Zone structure (same as driver-tracking.html / zone-summary.html).
         const ZONE_GROUPS = [
-            { letter: 'A', subzones: ['A1', 'A2', 'A3'] },
-            { letter: 'B', subzones: ['B1', 'B2', 'B3', 'B4', 'B5', 'B1Z'] },
-            { letter: 'C', subzones: ['C1', 'C2', 'C3', 'C4', 'C2Z', 'C4Z'] },
-            { letter: 'D', subzones: ['D1', 'D2', 'D3', 'D4', 'D5', 'D3Z'] },
-            { letter: 'E', subzones: ['E1', 'E2', 'E3', 'E4', 'E5Z', 'E6Z', 'E7Z'] },
-            { letter: 'F', subzones: ['F1', 'F2', 'F3', 'F4', 'F5Z'] },
+            // Dec 26, 2026 (BOTH-003): back to single-letter zones A–F; overflow zones stay as they are.
+            { letter: 'A', subzones: ['A'] },
+            { letter: 'B', subzones: ['B', 'B1Z'] },
+            { letter: 'C', subzones: ['C', 'C2Z', 'C4Z'] },
+            { letter: 'D', subzones: ['D', 'D3Z'] },
+            { letter: 'E', subzones: ['E', 'E5Z', 'E6Z', 'E7Z'] },
+            { letter: 'F', subzones: ['F', 'F5Z'] },
         ];
-        // One pickup zone per letter. For now the #1 sub-zone is used for each letter; this is the value
-        // written to the driver's Zone field. When the app moves to plain A–F zones, change `zone` here.
-        const PICKUP = ZONE_GROUPS.map(g => ({ zone: `${g.letter}1`, letter: g.letter, subzones: g.subzones }));
+        // One pickup zone per letter: the plain letter (A–F) is the value written to the driver's Zone field.
+        // Overflow zones (B1Z etc.) count toward their letter.
+        const PICKUP = ZONE_GROUPS.map(g => ({ zone: g.letter, letter: g.letter, subzones: g.subzones }));
         const PICKUP_ZONES = PICKUP.map(p => p.zone);
-        const PICKUP_OF = {};   // any sub-zone -> its pickup zone (e.g. 'B3' -> 'B1')
+        const PICKUP_OF = {};   // any zone -> its pickup zone (e.g. 'B1Z' -> 'B')
         PICKUP.forEach(p => p.subzones.forEach(s => { PICKUP_OF[s] = p.zone; }));
 
         const ACTIVE_STATUSES = ['Available', 'In Transit', 'Dropped Off', 'Picked Up'];
@@ -600,7 +601,7 @@
         let busy = false;
 
         // ── Sample data: matches the worked example (150 Hub seats; A30 B35 C25 D40 E40 F30; car 26 staged at E1) ──
-        const SAMPLE_ZONES = { A1: 30, B1: 35, C1: 25, D1: 40, E1: 40, F1: 30 };
+        const SAMPLE_ZONES = { A: 30, B: 35, C: 25, D: 40, E: 40, F: 30 };
         const SAMPLE_SEED = [
             // last, first, seats, make, model, type, status, car, zone
             ['Washington', 'Lawrence', 8, 'Toyota', 'Sienna', 'Normal', 'Available', 101, ''],
@@ -615,7 +616,7 @@
             ['Morales', 'Rosa', 6, 'Kia', 'Telluride', 'Normal', 'Dropped Off', 110, ''],
             ['Olsen', 'Mark', 5, 'Toyota', 'RAV4', 'Normal', 'Available', 111, ''],
             ['Fischer', 'Laura', 5, 'Subaru', 'Outback', 'Normal', 'Available', 112, ''],
-            ['Haddad', 'Sami', 5, 'Ford', 'Explorer', 'Normal', 'Available', 113, 'D1'],
+            ['Haddad', 'Sami', 5, 'Ford', 'Explorer', 'Normal', 'Available', 113, 'D'],
             ['Silva', 'Ana', 5, 'Nissan', 'Rogue', 'Normal', 'Available', 114, ''],
             ['Novak', 'Peter', 5, 'Subaru', 'Forester', 'Normal', 'Picked Up', 115, ''],
             ['Lopez', 'Maria', 4, 'Honda', 'Civic', 'Normal', 'Available', 116, ''],
@@ -633,7 +634,7 @@
             ['Singh', 'Raj', 4, 'Honda', 'CR-V', 'Normal', 'Available', 129, ''],
             ['Moore', 'Kate', 4, 'Toyota', 'Prius', 'Normal', 'Available', 130, ''],
             // Staged at E1 – picks up 10 of E's volunteers
-            ['Hughes', 'Tom', 10, 'Ford', 'Transit Van', 'Staged', 'Available', 26, 'E1'],
+            ['Hughes', 'Tom', 10, 'Ford', 'Transit Van', 'Staged', 'Available', 26, 'E'],
         ];
         const makeSampleDrivers = () => SAMPLE_SEED.map(([lastName, firstName, seatCapacity, make, model, driverType, status, carNumber, zone], i) => ({
             driverId: `sample-${i}`, lastName, firstName, name: `${firstName} ${lastName}`, seatCapacity, make, model,
@@ -780,7 +781,7 @@
             };
         }
 
-        // Volunteers per pickup zone = sum of the letter's sub-zones (normally all in X1 right now).
+        // Volunteers per pickup zone = the letter's zone plus its overflow zones.
         function groupCounts(zoneCounts) {
             const out = {};
             PICKUP.forEach(p => {

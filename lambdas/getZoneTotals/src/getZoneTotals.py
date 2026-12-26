@@ -9,13 +9,14 @@ table = dynamodb.Table('ZoneTotals')
 # Overflow zones (<Zone><Sub-zone>Z, e.g. B1Z) are listed at the end of their parent zone.
 # Any other zone found in the table for the date is also returned, after these,
 # so a new zone shows up without editing this list.
+# Dec 26, 2026 (BOTH-003): back to single-letter zones A–F; overflow zones unchanged.
 ALL_ZONES = [
-    'A1', 'A2', 'A3',
-    'B1', 'B2', 'B3', 'B4', 'B5', 'B1Z',
-    'C1', 'C2', 'C3', 'C4', 'C2Z', 'C4Z',
-    'D1', 'D2', 'D3', 'D4', 'D5', 'D3Z',
-    'E1', 'E2', 'E3', 'E4', 'E5Z', 'E6Z', 'E7Z',
-    'F1', 'F2', 'F3', 'F4', 'F5Z',
+    'A',
+    'B', 'B1Z',
+    'C', 'C2Z', 'C4Z',
+    'D', 'D3Z',
+    'E', 'E5Z', 'E6Z', 'E7Z',
+    'F', 'F5Z',
 ]
 
 # Zones that are no longer used and should never be returned
