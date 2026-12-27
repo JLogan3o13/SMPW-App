@@ -501,6 +501,65 @@
             .zone-groups { padding: 16px; }
             .group-grid  { padding-left: 0; grid-template-columns: 1fr 1fr; }
         }
+
+        /* ── ADMIN-019: collapsible zones ── */
+        .zone-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 18px;
+        }
+        .zone-toolbar .hint { font-size: 12px; color: #888; }
+        .active-only-btn {
+            border: 2px solid #667eea;
+            background: white;
+            color: #667eea;
+            border-radius: 20px;
+            padding: 8px 16px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .active-only-btn.on { background: #667eea; color: white; }
+        .group-header {
+            cursor: pointer;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+            border-radius: 8px;
+            padding: 4px 0;
+        }
+        .group-header:focus-visible { outline: 2px solid #667eea; outline-offset: 2px; }
+        .group-letter { width: auto; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+        .group-chevron {
+            display: inline-block;
+            font-size: 16px;
+            color: #667eea;
+            transition: transform 0.15s;
+        }
+        .group-section.collapsed .group-chevron { transform: rotate(-90deg); }
+        .group-section.collapsed .group-grid { display: none; }
+        .group-section.collapsed { margin-bottom: 14px; }
+        .group-section.collapsed .group-letter { color: #9aa5e8; }
+
+        /* Phones: keep both card columns inside the screen */
+        @media (max-width: 480px) {
+            .zone-groups { padding: 12px; }
+            .group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+            .zone-card { padding: 12px; min-width: 0; }
+            .zone-name { font-size: 20px; }
+            .zone-status-badge { font-size: 10px; padding: 3px 6px; }
+            .zone-header { gap: 6px; flex-wrap: wrap; }
+            .zone-metrics { gap: 8px; }
+            .metric-value { font-size: 22px; }
+            .metric-label { font-size: 10px; }
+            .group-letter { font-size: 22px; }
+            .group-summary { white-space: normal; text-align: right; }
+            /* Header buttons drop under the title instead of running off the screen */
+            .header { flex-wrap: wrap; gap: 12px; padding: 18px 16px; }
+            .header h1 { font-size: 24px; }
+        }
     </style>
 </head>
 <body>
@@ -538,8 +597,15 @@
 
         <div id="alert-container"></div>
 
-        <div class="zone-groups" id="zone-groups">
-            <!-- Group sections will be populated here -->
+        <div class="zone-groups">
+            <!-- ADMIN-019: fold away zones that aren't in use at this event -->
+            <div class="zone-toolbar">
+                <button type="button" class="active-only-btn" id="active-only-btn" onclick="toggleActiveOnly()">Show active zones only</button>
+                <span class="hint">Tap a zone to fold or open it</span>
+            </div>
+            <div id="zone-groups">
+                <!-- Group sections will be populated here -->
+            </div>
         </div>
 
         <div class="last-updated">
@@ -652,6 +718,64 @@
                 </div>`;
         }
 
+        /***************
+         * COLLAPSIBLE ZONES (ADMIN-019)
+         * - Tap a zone header to fold or open it.
+         * - "Show active zones only" folds every zone with no activity (no
+         *   passengers current, delivered or picked up, and no staged drivers).
+         * - A folded zone opens by itself when it gets its first activity, so
+         *   no zone can be missed because it was folded away.
+         * - Each device remembers its own choices (like Driver Tracking's sections).
+         * - Folded zones still show their totals in the header.
+         ***************/
+        const COLLAPSE_STORAGE_KEY = 'zoneSummary.collapse';
+        let collapseState = { activeOnly: false, overrides: {} };   // overrides: letter -> 'open' | 'closed'
+        try {
+            const saved = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY));
+            if (saved && typeof saved === 'object') {
+                collapseState.activeOnly = !!saved.activeOnly;
+                collapseState.overrides = (saved.overrides && typeof saved.overrides === 'object') ? saved.overrides : {};
+            }
+        } catch (e) { /* storage unavailable: everything open */ }
+        const lastGroupActive = {};   // letter -> was it active at the last refresh?
+
+        function saveCollapseState() {
+            try { localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(collapseState)); } catch (e) { /* not critical */ }
+        }
+
+        function isGroupCollapsed(letter, active) {
+            const o = collapseState.overrides[letter];
+            if (o === 'open') return false;
+            if (o === 'closed') return true;
+            return collapseState.activeOnly && !active;
+        }
+
+        function toggleGroup(letter) {
+            const section = document.querySelector(`.group-section[data-letter="${letter}"]`);
+            const nowCollapsed = section ? section.classList.contains('collapsed') : false;
+            collapseState.overrides[letter] = nowCollapsed ? 'open' : 'closed';
+            saveCollapseState();
+            if (section) {
+                section.classList.toggle('collapsed', !nowCollapsed);
+                section.querySelector('.group-header').setAttribute('aria-expanded', nowCollapsed ? 'true' : 'false');
+            }
+        }
+
+        function toggleActiveOnly() {
+            collapseState.activeOnly = !collapseState.activeOnly;
+            collapseState.overrides = {};   // start fresh with the new view
+            saveCollapseState();
+            updateActiveOnlyButton();
+            renderZoneSummary();
+        }
+
+        function updateActiveOnlyButton() {
+            const btn = document.getElementById('active-only-btn');
+            if (!btn) return;
+            btn.classList.toggle('on', collapseState.activeOnly);
+            btn.textContent = collapseState.activeOnly ? '✓ Showing active zones only' : 'Show active zones only';
+        }
+
         function renderZoneSummary() {
             const stagedByZone = calculateStagedByZone();
 
@@ -699,11 +823,25 @@
                 if (groupPickedUp > 0)  summaryParts.push(`${groupPickedUp} picked up`);
                 const summaryText = summaryParts.length ? summaryParts.join(' · ') : 'No activity yet';
 
+                // ADMIN-019: is this zone in use? (passengers or staged drivers anywhere in the letter)
+                const groupStaged = group.subzones.reduce((n, z) => n + (stagedByZone[z] || 0), 0);
+                const groupActive = groupNet > 0 || groupDelivered > 0 || groupPickedUp > 0 || groupStaged > 0;
+                // A zone that just became active opens by itself, even if it was folded by hand
+                if (groupActive && lastGroupActive[group.letter] === false && collapseState.overrides[group.letter] === 'closed') {
+                    delete collapseState.overrides[group.letter];
+                    saveCollapseState();
+                }
+                lastGroupActive[group.letter] = groupActive;
+                const collapsed = isGroupCollapsed(group.letter, groupActive);
+
                 const section = document.createElement('div');
-                section.className = 'group-section';
+                section.className = 'group-section' + (collapsed ? ' collapsed' : '');
+                section.dataset.letter = group.letter;
                 section.innerHTML = `
-                    <div class="group-header">
-                        <div class="group-letter">Zone ${group.letter}</div>
+                    <div class="group-header" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}"
+                         onclick="toggleGroup('${group.letter}')"
+                         onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleGroup('${group.letter}');}">
+                        <div class="group-letter"><span class="group-chevron">▾</span>Zone ${group.letter}</div>
                         <div class="group-rule"></div>
                         <div class="group-summary">${summaryText}</div>
                     </div>
@@ -736,6 +874,8 @@
         function goToDriverTracking() {
             window.location.href = 'driver-tracking.html';
         }
+
+        updateActiveOnlyButton();
 
         // Poll for updates every 3 seconds
         setInterval(() => {
